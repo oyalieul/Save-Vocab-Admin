@@ -1,120 +1,16 @@
 import { AIModelPricing, CalculatedRowCost } from '../types';
 
-export const DEFAULT_AI_MODELS: AIModelPricing[] = [
-  {
-    id: 'gemini-2.0-flash',
-    name: 'Gemini 2.0 Flash',
-    provider: 'Google',
-    inputPricePerMillion: 0.10, // $0.10 per 1M tokens
-    outputPricePerMillion: 0.40, // $0.40 per 1M tokens
-    description: 'Ultra-fast multimodal model, great for real-time vocab lookups'
-  },
-  {
-    id: 'gemini-1.5-flash',
-    name: 'Gemini 1.5 Flash',
-    provider: 'Google',
-    inputPricePerMillion: 0.075,
-    outputPricePerMillion: 0.30,
-    description: 'Lightweight high-speed model with long context window'
-  },
-  {
-    id: 'gemini-1.5-pro',
-    name: 'Gemini 1.5 Pro',
-    provider: 'Google',
-    inputPricePerMillion: 1.25,
-    outputPricePerMillion: 5.00,
-    description: 'Advanced reasoning model for complex grammar analysis'
-  },
-  {
-    id: 'gpt-4o-mini',
-    name: 'GPT-4o mini',
-    provider: 'OpenAI',
-    inputPricePerMillion: 0.15,
-    outputPricePerMillion: 0.60,
-    description: 'Cost-efficient intelligence for everyday vocab generation'
-  },
-  {
-    id: 'gpt-4o',
-    name: 'GPT-4o',
-    provider: 'OpenAI',
-    inputPricePerMillion: 2.50,
-    outputPricePerMillion: 10.00,
-    description: 'Flagship high-intelligence model'
-  },
-  {
-    id: 'claude-3.5-haiku',
-    name: 'Claude 3.5 Haiku',
-    provider: 'Anthropic',
-    inputPricePerMillion: 0.80,
-    outputPricePerMillion: 4.00,
-    description: 'Fast, compact model with human-like linguistic quality'
-  },
-  {
-    id: 'claude-3.5-sonnet',
-    name: 'Claude 3.5 Sonnet',
-    provider: 'Anthropic',
-    inputPricePerMillion: 3.00,
-    outputPricePerMillion: 15.00,
-    description: 'State-of-the-art reasoning and nuance'
-  },
-  {
-    id: 'deepseek-v3',
-    name: 'DeepSeek V3',
-    provider: 'DeepSeek',
-    inputPricePerMillion: 0.14,
-    outputPricePerMillion: 0.28,
-    description: 'High-performance cost-optimized model'
-  }
-];
-
-const LOCAL_STORAGE_MODELS_KEY = 'save_vocab_ai_models_v2';
-const LOCAL_STORAGE_DEFAULT_MODEL_KEY = 'save_vocab_default_model_id_v2';
 const LOCAL_STORAGE_BDT_RATE_KEY = 'save_vocab_usd_to_bdt_rate_v1';
 
 export const DEFAULT_USD_TO_BDT_RATE = 121.50;
 
-export function loadSavedModels(): AIModelPricing[] {
-  try {
-    const saved = localStorage.getItem(LOCAL_STORAGE_MODELS_KEY);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
-    }
-  } catch (e) {
-    console.error('Failed to load custom models from localStorage:', e);
-  }
-  return DEFAULT_AI_MODELS;
-}
-
-export function saveModelsList(models: AIModelPricing[]): void {
-  try {
-    localStorage.setItem(LOCAL_STORAGE_MODELS_KEY, JSON.stringify(models));
-  } catch (e) {
-    console.error('Failed to save models to localStorage:', e);
-  }
-}
-
-export function loadDefaultModelId(models: AIModelPricing[]): string {
-  try {
-    const savedId = localStorage.getItem(LOCAL_STORAGE_DEFAULT_MODEL_KEY);
-    if (savedId && models.some(m => m.id === savedId)) {
-      return savedId;
-    }
-  } catch (e) {
-    console.error('Failed to load default model ID:', e);
-  }
-  return models[0]?.id || DEFAULT_AI_MODELS[0].id;
-}
-
-export function saveDefaultModelId(modelId: string): void {
-  try {
-    localStorage.setItem(LOCAL_STORAGE_DEFAULT_MODEL_KEY, modelId);
-  } catch (e) {
-    console.error('Failed to save default model ID:', e);
-  }
-}
+const EMPTY_FALLBACK_MODEL: AIModelPricing = {
+  id: '',
+  name: 'No model configured',
+  provider: 'Custom',
+  inputPricePerMillion: 0,
+  outputPricePerMillion: 0,
+};
 
 export function loadUsdToBdtRate(): number {
   try {
@@ -224,7 +120,7 @@ export function calculateRowCostForRecord(
   resolvedModel: AIModelPricing;
   modelDisplay: string;
 } {
-  const defaultModel = models.find((m) => m.id === defaultModelId) || models[0] || DEFAULT_AI_MODELS[0];
+  const defaultModel = models.find((m) => m.id === defaultModelId) || models[0] || EMPTY_FALLBACK_MODEL;
   
   const inTokens = typeof inputTokens === 'number' && !isNaN(inputTokens) ? Math.max(0, inputTokens) : 0;
   const outTokens = typeof outputTokens === 'number' && !isNaN(outputTokens) ? Math.max(0, outputTokens) : 0;

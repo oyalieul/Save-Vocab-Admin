@@ -32,10 +32,6 @@ import {
   FirebaseConnectionConfig,
 } from './types';
 import {
-  loadSavedModels,
-  saveModelsList,
-  loadDefaultModelId,
-  saveDefaultModelId,
   calculateRowCostForRecord,
   loadUsdToBdtRate,
   saveUsdToBdtRate,
@@ -47,6 +43,11 @@ import {
   subscribeToAuthChanges,
   signOutTempUser,
   isAuthorizedAdminUser,
+  subscribeToModelInfo,
+  fetchModelInfoList,
+  saveModelInfoToFirestore,
+  setDefaultModelInFirestore,
+  deleteModelInfoFromFirestore,
 } from './services/firebaseService';
 import { User } from 'firebase/auth';
 import { Table, AlertCircle, RefreshCw } from 'lucide-react';
@@ -55,13 +56,16 @@ export default function App() {
   // Navigation tab
   const [activeTab, setActiveTab] = useState<'overview' | 'logs' | 'analytics' | 'models' | 'globalCache' | 'temp'>('overview');
 
-  // AI Models pricing list
-  const [models, setModels] = useState<AIModelPricing[]>(() => loadSavedModels());
+  // Shared AI Models pricing list fetched strictly from Firestore adminStuff/.../modelInfo
+  const [models, setModels] = useState<AIModelPricing[]>([]);
+  const [modelsLoading, setModelsLoading] = useState<boolean>(true);
+  const [modelsError, setModelsError] = useState<string | null>(null);
 
-  // Default AI Model Fallback
-  const [defaultModelId, setDefaultModelId] = useState<string>(() =>
-    loadDefaultModelId(loadSavedModels())
-  );
+  // Default AI Model Fallback derived from Firestore models list
+  const defaultModelId = useMemo(() => {
+    const explicit = models.find((m) => m.isDefault);
+    return explicit?.id || models[0]?.id || '';
+  }, [models]);
 
   // Exchange Rate (USD to BDT)
   const [usdToBdtRate, setUsdToBdtRate] = useState<number>(() => loadUsdToBdtRate());
@@ -144,15 +148,35 @@ export default function App() {
     }
   }, []);
 
-  // Fetch when signed in; clear records when signed out
+  // Fetch token logs & subscribe to shared Firestore models when signed in
   useEffect(() => {
     if (!authReady) return;
     if (config && currentUser) {
       loadData(config);
+      setModelsLoading(true);
+      setModelsError(null);
+
+      const unsubscribeModels = subscribeToModelInfo(
+        config,
+        (fetchedModels) => {
+          setModels(fetchedModels);
+          setModelsLoading(false);
+          setModelsError(null);
+        },
+        (err) => {
+          setModelsLoading(false);
+          setModelsError(err.message || 'Failed to load models from Firestore.');
+        }
+      );
+
+      return () => unsubscribeModels();
     } else {
       setRecords([]);
       setFetchError(null);
       setIsLoading(false);
+      setModels([]);
+      setModelsLoading(false);
+      setModelsError(null);
     }
   }, [config, authReady, currentUser, loadData]);
 
@@ -166,16 +190,52 @@ export default function App() {
     }
   };
 
-  // Handle Save Models
-  const handleSaveModels = (newModels: AIModelPricing[]) => {
-    setModels(newModels);
-    saveModelsList(newModels);
+  // Save new or edited model directly to Firestore adminStuff/default/modelInfo
+  const handleSaveModelToFirestore = async (input: {
+    id?: string;
+    docPath?: string;
+    name: string;
+    provider: AIModelPricing['provider'];
+    inputPricePerMillion: number;
+    outputPricePerMillion: number;
+    description?: string;
+    isDefault?: boolean;
+  }) => {
+    if (!config) throw new Error('Firebase configuration missing.');
+    await saveModelInfoToFirestore(
+      config,
+      input,
+      models,
+      currentUser?.email || currentUser?.uid || null
+    );
   };
 
-  // Handle Set Default Model ID
-  const handleSetDefaultModelId = (id: string) => {
-    setDefaultModelId(id);
-    saveDefaultModelId(id);
+  // Delete model from Firestore adminStuff/.../modelInfo
+  const handleDeleteModelFromFirestore = async (target: AIModelPricing) => {
+    if (!config) throw new Error('Firebase configuration missing.');
+    const remaining = models.filter((m) => (m.docPath || m.id) !== (target.docPath || target.id));
+    await deleteModelInfoFromFirestore(config, target, remaining);
+  };
+
+  // Update Default Model flag in Firestore
+  const handleSetDefaultModelId = async (id: string) => {
+    if (!config) throw new Error('Firebase configuration missing.');
+    await setDefaultModelInFirestore(config, id, models);
+  };
+
+  // Manual reload of model list
+  const handleReloadModels = async () => {
+    if (!config) return;
+    setModelsLoading(true);
+    setModelsError(null);
+    try {
+      const fetched = await fetchModelInfoList(config);
+      setModels(fetched);
+    } catch (err: any) {
+      setModelsError(err?.message || 'Failed to reload models from Firestore.');
+    } finally {
+      setModelsLoading(false);
+    }
   };
 
   // Handle Set Exchange Rate
@@ -396,7 +456,11 @@ export default function App() {
         {activeTab === 'models' && (
           <ModelPricingPage
             models={models}
-            onSaveModels={handleSaveModels}
+            modelsLoading={modelsLoading}
+            modelsError={modelsError}
+            onSaveModel={handleSaveModelToFirestore}
+            onDeleteModel={handleDeleteModelFromFirestore}
+            onReloadModels={handleReloadModels}
             defaultModelId={defaultModelId}
             onSetDefaultModelId={handleSetDefaultModelId}
             usdToBdtRate={usdToBdtRate}

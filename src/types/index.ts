@@ -26,7 +26,9 @@ export interface AIModelPricing {
   provider: 'Google' | 'OpenAI' | 'Anthropic' | 'DeepSeek' | 'Custom';
   inputPricePerMillion: number; // e.g. 0.10 for $0.10 per 1M tokens
   outputPricePerMillion: number; // e.g. 0.40 for $0.40 per 1M tokens
-  isCustom?: boolean;
+  isDefault?: boolean;
+  docPath?: string;
+  updatedBy?: string;
   description?: string;
 }
 

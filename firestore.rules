@@ -38,5 +38,16 @@ service cloud.firestore {
       allow read: if isAdmin();
     }
 
+    // 5. Admin Stuff & Shared AI Model Info (readable by authenticated users, writable by admins)
+    match /adminStuff/{document=**} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+
+    match /{path=**}/modelInfo/{modelId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+
   }
 }

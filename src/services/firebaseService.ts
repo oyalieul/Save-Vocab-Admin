@@ -5,6 +5,12 @@ import {
   getDocs,
   doc,
   getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  writeBatch,
+  onSnapshot,
+  serverTimestamp,
   collectionGroup,
   Firestore,
   QuerySnapshot,
@@ -25,6 +31,7 @@ import {
   TokenUsageRecord,
   UserProfile,
   GlobalCacheEntry,
+  AIModelPricing,
 } from '../types';
 import bundledConfig from '../firebaseConfig.json';
 
@@ -594,4 +601,187 @@ export async function fetchGlobalCacheEntries(
     wordCount,
     phraseCount,
   };
+}
+
+const VALID_PROVIDERS = new Set(['Google', 'OpenAI', 'Anthropic', 'DeepSeek', 'Custom']);
+
+function mapModelInfoSnapshot(snap: QuerySnapshot<DocumentData>): AIModelPricing[] {
+  const list: AIModelPricing[] = [];
+
+  snap.forEach((docSnap) => {
+    const path = docSnap.ref.path;
+    if (!path.startsWith('adminStuff/')) return;
+
+    const data = docSnap.data();
+    if (!data || !data.name) return;
+
+    const rawProvider = String(data.provider || 'Google');
+    const provider = (
+      VALID_PROVIDERS.has(rawProvider) ? rawProvider : 'Custom'
+    ) as AIModelPricing['provider'];
+
+    list.push({
+      id: typeof data.id === 'string' && data.id.trim() ? data.id.trim() : docSnap.id,
+      name: String(data.name).trim(),
+      provider,
+      inputPricePerMillion:
+        typeof data.inputPricePerMillion === 'number' ? data.inputPricePerMillion : 0,
+      outputPricePerMillion:
+        typeof data.outputPricePerMillion === 'number' ? data.outputPricePerMillion : 0,
+      isDefault: Boolean(data.isDefault),
+      docPath: path,
+      updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+      description: typeof data.description === 'string' ? data.description : undefined,
+    });
+  });
+
+  list.sort((a, b) => {
+    if (a.isDefault && !b.isDefault) return -1;
+    if (!a.isDefault && b.isDefault) return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  return list;
+}
+
+export function subscribeToModelInfo(
+  config: FirebaseConnectionConfig,
+  onUpdate: (models: AIModelPricing[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  const db = getInitializedFirestore(config);
+  const groupRef = collectionGroup(db, 'modelInfo');
+
+  return onSnapshot(
+    groupRef,
+    (snapshot) => {
+      onUpdate(mapModelInfoSnapshot(snapshot));
+    },
+    (err) => {
+      console.error('Error subscribing to adminStuff/modelInfo:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export async function fetchModelInfoList(
+  config: FirebaseConnectionConfig
+): Promise<AIModelPricing[]> {
+  const db = getInitializedFirestore(config);
+  const snapshot = await getDocs(collectionGroup(db, 'modelInfo'));
+  return mapModelInfoSnapshot(snapshot);
+}
+
+function buildModelDocId(name: string, existingModels: AIModelPricing[]): string {
+  const baseSlug =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `model-${Date.now()}`;
+
+  const taken = new Set(existingModels.map((m) => m.id));
+  if (!taken.has(baseSlug)) return baseSlug;
+  return `${baseSlug}-${Date.now()}`;
+}
+
+export async function saveModelInfoToFirestore(
+  config: FirebaseConnectionConfig,
+  input: {
+    id?: string;
+    docPath?: string;
+    name: string;
+    provider: AIModelPricing['provider'];
+    inputPricePerMillion: number;
+    outputPricePerMillion: number;
+    description?: string;
+    isDefault?: boolean;
+  },
+  existingModels: AIModelPricing[],
+  userEmail?: string | null
+): Promise<void> {
+  const db = getInitializedFirestore(config);
+  const isNew = !input.docPath;
+  const docId = isNew
+    ? buildModelDocId(input.name, existingModels)
+    : input.id || input.docPath!.split('/').pop() || buildModelDocId(input.name, existingModels);
+
+  const targetRef = input.docPath
+    ? doc(db, input.docPath)
+    : doc(db, 'adminStuff', 'default', 'modelInfo', docId);
+
+  const shouldBeDefault =
+    input.isDefault !== undefined ? input.isDefault : existingModels.length === 0;
+
+  const batch = writeBatch(db);
+  batch.set(
+    doc(db, 'adminStuff', 'default'),
+    {
+      registry: 'modelInfo',
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  batch.set(
+    targetRef,
+    {
+      id: docId,
+      name: input.name.trim(),
+      provider: input.provider,
+      inputPricePerMillion: input.inputPricePerMillion,
+      outputPricePerMillion: input.outputPricePerMillion,
+      description: input.description?.trim() || '',
+      isDefault: shouldBeDefault,
+      updatedBy: userEmail || '',
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  await batch.commit();
+}
+
+export async function setDefaultModelInFirestore(
+  config: FirebaseConnectionConfig,
+  targetModelId: string,
+  currentModels: AIModelPricing[]
+): Promise<void> {
+  const db = getInitializedFirestore(config);
+  const batch = writeBatch(db);
+
+  for (const m of currentModels) {
+    const ref = m.docPath
+      ? doc(db, m.docPath)
+      : doc(db, 'adminStuff', 'default', 'modelInfo', m.id);
+    batch.update(ref, {
+      isDefault: m.id === targetModelId,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await batch.commit();
+}
+
+export async function deleteModelInfoFromFirestore(
+  config: FirebaseConnectionConfig,
+  targetModel: AIModelPricing,
+  remainingModels: AIModelPricing[]
+): Promise<void> {
+  const db = getInitializedFirestore(config);
+  const targetRef = targetModel.docPath
+    ? doc(db, targetModel.docPath)
+    : doc(db, 'adminStuff', 'default', 'modelInfo', targetModel.id);
+
+  await deleteDoc(targetRef);
+
+  if (targetModel.isDefault && remainingModels.length > 0) {
+    const nextDefault = remainingModels[0];
+    const nextRef = nextDefault.docPath
+      ? doc(db, nextDefault.docPath)
+      : doc(db, 'adminStuff', 'default', 'modelInfo', nextDefault.id);
+    await updateDoc(nextRef, {
+      isDefault: true,
+      updatedAt: serverTimestamp(),
+    });
+  }
 }

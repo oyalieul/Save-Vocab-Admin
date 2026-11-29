@@ -6,40 +6,63 @@ import {
   Trash2,
   RefreshCw,
   Sparkles,
-  CheckCircle2,
-  DollarSign,
   ArrowRightLeft,
-  Check,
+  AlertCircle,
+  Lock,
+  CheckCircle2,
 } from 'lucide-react';
 import { AIModelPricing } from '../types';
-import { DEFAULT_AI_MODELS, fetchLiveUsdToBdtRate } from '../services/pricing';
+import { fetchLiveUsdToBdtRate } from '../services/pricing';
 
 interface ModelPricingPageProps {
   models: AIModelPricing[];
-  onSaveModels: (models: AIModelPricing[]) => void;
+  modelsLoading: boolean;
+  modelsError: string | null;
+  onSaveModel: (input: {
+    id?: string;
+    docPath?: string;
+    name: string;
+    provider: AIModelPricing['provider'];
+    inputPricePerMillion: number;
+    outputPricePerMillion: number;
+    description?: string;
+    isDefault?: boolean;
+  }) => Promise<void>;
+  onDeleteModel: (model: AIModelPricing) => Promise<void>;
+  onReloadModels: () => Promise<void>;
   defaultModelId: string;
-  onSetDefaultModelId: (id: string) => void;
+  onSetDefaultModelId: (id: string) => Promise<void>;
   usdToBdtRate: number;
   onSetUsdToBdtRate: (rate: number) => void;
 }
 
 export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
   models,
-  onSaveModels,
+  modelsLoading,
+  modelsError,
+  onSaveModel,
+  onDeleteModel,
+  onReloadModels,
   defaultModelId,
   onSetDefaultModelId,
   usdToBdtRate,
   onSetUsdToBdtRate,
 }) => {
   const [isAddingNew, setIsAddingNew] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingModel, setEditingModel] = useState<AIModelPricing | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   // Form fields
   const [modelName, setModelName] = useState('');
-  const [provider, setProvider] = useState<'Google' | 'OpenAI' | 'Anthropic' | 'DeepSeek' | 'Custom'>('Google');
+  const [provider, setProvider] = useState<AIModelPricing['provider']>('Google');
   const [inputPrice, setInputPrice] = useState('0.10');
   const [outputPrice, setOutputPrice] = useState('0.40');
   const [description, setDescription] = useState('');
+
+  // Mutation state
+  const [isSavingModel, setIsSavingModel] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   // Exchange rate state
   const [customRateInput, setCustomRateInput] = useState<string>(usdToBdtRate.toString());
@@ -94,17 +117,21 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
 
   const handleStartAdd = () => {
     setIsAddingNew(true);
-    setEditingId(null);
+    setEditingModel(null);
+    setActionError(null);
+    setActionSuccess(null);
     setModelName('');
-    setProvider('Custom');
-    setInputPrice('0.20');
-    setOutputPrice('0.80');
+    setProvider('Google');
+    setInputPrice('0.10');
+    setOutputPrice('0.40');
     setDescription('');
   };
 
   const handleStartEdit = (m: AIModelPricing) => {
-    setEditingId(m.id);
+    setEditingModel(m);
     setIsAddingNew(false);
+    setActionError(null);
+    setActionSuccess(null);
     setModelName(m.name);
     setProvider(m.provider);
     setInputPrice(m.inputPricePerMillion.toString());
@@ -112,65 +139,70 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
     setDescription(m.description || '');
   };
 
-  const handleSaveModel = (e: React.FormEvent) => {
+  const handleSubmitModel = async (e: React.FormEvent) => {
     e.preventDefault();
     const inRate = parseFloat(inputPrice) || 0;
     const outRate = parseFloat(outputPrice) || 0;
 
     if (!modelName.trim()) return;
 
-    if (isAddingNew) {
-      const newModel: AIModelPricing = {
-        id: `custom_${Date.now()}_${modelName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+    setIsSavingModel(true);
+    setActionError(null);
+    setActionSuccess(null);
+
+    try {
+      await onSaveModel({
+        id: editingModel?.id,
+        docPath: editingModel?.docPath,
         name: modelName.trim(),
         provider,
         inputPricePerMillion: inRate,
         outputPricePerMillion: outRate,
-        description: description.trim() || 'Custom AI model pricing',
-        isCustom: true,
-      };
-      const updated = [newModel, ...models];
-      onSaveModels(updated);
-      setIsAddingNew(false);
-    } else if (editingId) {
-      const updated = models.map((m) => {
-        if (m.id === editingId) {
-          return {
-            ...m,
-            name: modelName.trim(),
-            provider,
-            inputPricePerMillion: inRate,
-            outputPricePerMillion: outRate,
-            description: description.trim(),
-          };
-        }
-        return m;
+        description: description.trim() || 'AI model token pricing',
+        isDefault: editingModel ? editingModel.isDefault : undefined,
       });
-      onSaveModels(updated);
-      setEditingId(null);
-    }
-  };
-
-  const handleDelete = (id: string) => {
-    if (models.length <= 1) {
-      alert('You must have at least one AI model configured.');
-      return;
-    }
-    const updated = models.filter((m) => m.id !== id);
-    onSaveModels(updated);
-    if (defaultModelId === id) {
-      onSetDefaultModelId(updated[0].id);
-    }
-  };
-
-  const handleResetToDefaults = () => {
-    if (confirm('Reset all AI models to factory standard pricing? Custom models will be removed.')) {
-      onSaveModels(DEFAULT_AI_MODELS);
-      onSetDefaultModelId(DEFAULT_AI_MODELS[0].id);
+      const savedName = modelName.trim();
       setIsAddingNew(false);
-      setEditingId(null);
+      setEditingModel(null);
+      setActionSuccess(`Saved "${savedName}" to Firestore (adminStuff/modelInfo).`);
+      setTimeout(() => setActionSuccess(null), 4000);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to save model to Firestore.');
+    } finally {
+      setIsSavingModel(false);
     }
   };
+
+  const handleConfirmDelete = async (m: AIModelPricing) => {
+    setIsSavingModel(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      await onDeleteModel(m);
+      setPendingDeleteId(null);
+      setActionSuccess(`Removed "${m.name}" from Firestore.`);
+      setTimeout(() => setActionSuccess(null), 3500);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to delete model from Firestore.');
+    } finally {
+      setIsSavingModel(false);
+    }
+  };
+
+  const handleDefaultChange = async (id: string) => {
+    setActionError(null);
+    try {
+      await onSetDefaultModelId(id);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to update default model.');
+    }
+  };
+
+  const combinedError = actionError || modelsError;
+  const isPermissionError =
+    !!combinedError &&
+    (combinedError.toLowerCase().includes('permission') ||
+      combinedError.toLowerCase().includes('insufficient'));
 
   return (
     <div className="space-y-6">
@@ -184,18 +216,66 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
             </h1>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Configure per-model token rates ($/1M tokens), live USD to BDT currency conversion, and default model fallback.
+            Configure shared per-model token rates ($/1M tokens) stored in Firestore (<code className="font-mono text-slate-700">adminStuff/default/modelInfo</code>), live USD to BDT conversion, and default fallback.
           </p>
         </div>
 
         <button
+          type="button"
           onClick={handleStartAdd}
-          className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors self-start sm:self-auto"
+          className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors self-start sm:self-auto whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
-          <span>Add Custom Model</span>
+          <span>Add Model</span>
         </button>
       </div>
+
+      {/* Permission / Error Feedback */}
+      {isPermissionError && (
+        <div className="bg-white border border-amber-300 rounded-xl p-5 space-y-3">
+          <div className="flex items-start gap-2.5 text-amber-900">
+            <Lock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-1">
+              <p className="font-bold text-sm">Firestore Rules Required for adminStuff &amp; modelInfo</p>
+              <p className="text-slate-600">
+                Add these rules in Firebase Console → Firestore Database → Rules so admins can read and save shared model pricing:
+              </p>
+            </div>
+          </div>
+          <pre className="p-3 bg-slate-900 text-slate-100 rounded-lg text-[11px] font-mono overflow-x-auto">
+{`match /adminStuff/{document=**} {
+  allow read: if request.auth != null;
+  allow write: if isAdmin();
+}
+
+match /{path=**}/modelInfo/{modelId} {
+  allow read: if request.auth != null;
+  allow write: if isAdmin();
+}`}
+          </pre>
+          <button
+            type="button"
+            onClick={onReloadModels}
+            className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors"
+          >
+            Retry Loading Models
+          </button>
+        </div>
+      )}
+
+      {combinedError && !isPermissionError && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-900 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{combinedError}</span>
+        </div>
+      )}
+
+      {actionSuccess && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{actionSuccess}</span>
+        </div>
+      )}
 
       {/* 2-Column Split: Default Model Selector & USD to BDT Currency Settings */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -218,24 +298,33 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
               Default Model:
             </label>
             <select
-              value={defaultModelId}
-              onChange={(e) => onSetDefaultModelId(e.target.value)}
-              className="w-full bg-white border border-slate-300 text-slate-900 text-xs font-semibold rounded-lg focus:ring-2 focus:ring-indigo-500 px-3 py-2 cursor-pointer shadow-xs"
+              value={activeDefaultModel?.id || ''}
+              onChange={(e) => handleDefaultChange(e.target.value)}
+              disabled={models.length === 0 || isSavingModel}
+              className="w-full bg-white border border-slate-300 text-slate-900 text-xs font-semibold rounded-lg focus:ring-2 focus:ring-indigo-500 px-3 py-2 cursor-pointer shadow-xs disabled:opacity-50"
             >
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({m.provider}) — ${m.inputPricePerMillion.toFixed(2)} in / ${m.outputPricePerMillion.toFixed(2)} out
-                </option>
-              ))}
+              {models.length === 0 ? (
+                <option value="">No models saved in Firestore yet</option>
+              ) : (
+                models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.provider}) — ${m.inputPricePerMillion.toFixed(2)} in / ${m.outputPricePerMillion.toFixed(2)} out
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
-          {activeDefaultModel && (
+          {activeDefaultModel ? (
             <div className="pt-2 border-t border-indigo-100/80 text-xs text-slate-600 flex items-center justify-between font-mono tabular-nums">
               <span>Rate: ${activeDefaultModel.inputPricePerMillion.toFixed(2)} in / ${activeDefaultModel.outputPricePerMillion.toFixed(2)} out</span>
               <span className="text-slate-500">
                 (৳{(activeDefaultModel.inputPricePerMillion * usdToBdtRate).toFixed(1)} / ৳{(activeDefaultModel.outputPricePerMillion * usdToBdtRate).toFixed(1)} BDT)
               </span>
+            </div>
+          ) : (
+            <div className="pt-2 border-t border-indigo-100/80 text-xs text-slate-500">
+              Add a model below to configure your fallback pricing rate.
             </div>
           )}
         </div>
@@ -302,8 +391,8 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
       </div>
 
       {/* Add / Edit Model Form */}
-      {(isAddingNew || editingId) && (
-        <form onSubmit={handleSaveModel} className="bg-white border-2 border-indigo-500 rounded-xl p-5 shadow-md space-y-4 text-xs">
+      {(isAddingNew || editingModel) && (
+        <form onSubmit={handleSubmitModel} className="bg-white border-2 border-indigo-500 rounded-xl p-5 shadow-md space-y-4 text-xs">
           <div className="flex items-center justify-between pb-2 border-b border-slate-100">
             <span className="font-bold text-slate-900 text-sm">
               {isAddingNew ? 'Add New AI Model' : 'Edit Model Pricing'}
@@ -312,7 +401,7 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
               type="button"
               onClick={() => {
                 setIsAddingNew(false);
-                setEditingId(null);
+                setEditingModel(null);
               }}
               className="text-slate-400 hover:text-slate-600"
             >
@@ -326,9 +415,10 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
               <input
                 type="text"
                 required
-                placeholder="e.g. Gemini 2.5 Flash"
+                placeholder="e.g. gemini-2.5-flash"
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
+                disabled={isSavingModel}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
               />
             </div>
@@ -337,14 +427,15 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
               <label className="block text-slate-700 font-semibold mb-1">Provider</label>
               <select
                 value={provider}
-                onChange={(e) => setProvider(e.target.value as any)}
+                onChange={(e) => setProvider(e.target.value as AIModelPricing['provider'])}
+                disabled={isSavingModel}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
               >
                 <option value="Google">Google (Gemini)</option>
                 <option value="OpenAI">OpenAI (GPT)</option>
                 <option value="Anthropic">Anthropic (Claude)</option>
                 <option value="DeepSeek">DeepSeek</option>
-                <option value="Custom">Custom / Other</option>
+                <option value="Custom">Other</option>
               </select>
             </div>
 
@@ -362,6 +453,7 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
                   placeholder="0.10"
                   value={inputPrice}
                   onChange={(e) => setInputPrice(e.target.value)}
+                  disabled={isSavingModel}
                   className="w-full pl-7 pr-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono tabular-nums focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
                 />
               </div>
@@ -384,6 +476,7 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
                   placeholder="0.40"
                   value={outputPrice}
                   onChange={(e) => setOutputPrice(e.target.value)}
+                  disabled={isSavingModel}
                   className="w-full pl-7 pr-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono tabular-nums focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
                 />
               </div>
@@ -399,6 +492,7 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
                 placeholder="e.g. Used for vocabulary word definition lookups"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
+                disabled={isSavingModel}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
               />
             </div>
@@ -407,133 +501,176 @@ export const ModelPricingPage: React.FC<ModelPricingPageProps> = ({
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={isSavingModel}
               onClick={() => {
                 setIsAddingNew(false);
-                setEditingId(null);
+                setEditingModel(null);
               }}
-              className="px-3.5 py-1.5 text-slate-700 hover:bg-slate-100 rounded-lg"
+              className="px-3.5 py-1.5 text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg shadow-xs"
+              disabled={isSavingModel}
+              className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg shadow-xs disabled:opacity-50"
             >
-              {isAddingNew ? 'Add Model' : 'Save Changes'}
+              {isSavingModel ? 'Saving...' : isAddingNew ? 'Save Model' : 'Save Changes'}
             </button>
           </div>
         </form>
       )}
 
-      {/* 2. Configured Models Table / List */}
+      {/* Configured Models List (strictly from Firestore adminStuff/.../modelInfo) */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="p-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <div>
             <h3 className="font-bold text-slate-900 text-sm">
               All Configured AI Models ({models.length})
             </h3>
             <p className="text-xs text-slate-500">
-              The table matches each row&apos;s <code className="font-mono text-slate-700 text-[11px]">modelName</code> to these rates.
+              Synced live from Firestore <code className="font-mono text-slate-700 text-[11px]">adminStuff/.../modelInfo</code>. Any model saved here is shared across all users.
             </p>
           </div>
           <button
-            onClick={handleResetToDefaults}
-            className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1 font-medium"
+            type="button"
+            onClick={onReloadModels}
+            disabled={modelsLoading}
+            className="text-xs text-slate-600 hover:text-slate-900 flex items-center gap-1.5 font-semibold px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition-colors disabled:opacity-50 shrink-0"
           >
-            <RefreshCw className="w-3 h-3" />
-            <span>Reset Defaults</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${modelsLoading ? 'animate-spin text-indigo-600' : ''}`} />
+            <span>Reload</span>
           </button>
         </div>
 
-        <div className="divide-y divide-slate-100">
-          {models.map((m) => {
-            const isDefault = m.id === defaultModelId;
-            return (
-              <div
-                key={m.id}
-                className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                  isDefault ? 'bg-indigo-50/30' : 'hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-start sm:items-center gap-3">
-                  <div
-                    className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 font-bold text-xs ${
-                      isDefault
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 text-slate-700 border border-slate-200'
-                    }`}
-                  >
-                    <Cpu className="w-4 h-4" />
-                  </div>
+        {modelsLoading && models.length === 0 ? (
+          <div className="p-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+            <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+            <span>Loading models from Firestore...</span>
+          </div>
+        ) : models.length === 0 ? (
+          <div className="p-10 text-center space-y-2">
+            <Cpu className="w-7 h-7 text-slate-300 mx-auto" />
+            <p className="text-sm font-semibold text-slate-800">
+              No models saved in Firestore yet
+            </p>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Click <strong>Add Model</strong> above to save your first AI model inside <code className="font-mono bg-slate-100 px-1 rounded">adminStuff/default/modelInfo</code>.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {models.map((m) => {
+              const isDefault = m.id === activeDefaultModel?.id;
+              const isConfirmingDelete = pendingDeleteId === m.id;
 
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-900 text-sm">{m.name}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium border border-slate-200">
-                        {m.provider}
-                      </span>
-                      {isDefault && (
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold border border-indigo-200">
-                          Active Fallback Default
-                        </span>
-                      )}
-                      {m.isCustom && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-medium">
-                          Custom
-                        </span>
-                      )}
-                    </div>
-                    {m.description && (
-                      <p className="text-slate-500 text-xs mt-0.5">{m.description}</p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Rates & Actions */}
-                <div className="flex items-center justify-between sm:justify-end gap-4 pt-2 sm:pt-0 border-t sm:border-0 border-slate-100">
-                  <div className="text-right font-mono tabular-nums text-xs">
-                    <div>
-                      In: <strong className="text-emerald-700">${m.inputPricePerMillion.toFixed(3)}</strong>{' '}
-                      <span className="text-slate-400 text-[11px]">(৳{(m.inputPricePerMillion * usdToBdtRate).toFixed(2)})</span> / 1M
-                    </div>
-                    <div>
-                      Out: <strong className="text-indigo-700">${m.outputPricePerMillion.toFixed(3)}</strong>{' '}
-                      <span className="text-slate-400 text-[11px]">(৳{(m.outputPricePerMillion * usdToBdtRate).toFixed(2)})</span> / 1M
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    {!isDefault && (
-                      <button
-                        onClick={() => onSetDefaultModelId(m.id)}
-                        className="px-2.5 py-1 text-xs font-semibold text-slate-600 hover:text-indigo-600 bg-slate-50 hover:bg-indigo-50 border border-slate-200 rounded-md transition-colors"
-                        title="Set as Default Model for missing logs"
-                      >
-                        Make Default
-                      </button>
-                    )}
-                    <button
-                      onClick={() => handleStartEdit(m)}
-                      title="Edit rates"
-                      className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md transition-colors"
+              return (
+                <div
+                  key={m.docPath || m.id}
+                  className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                    isDefault ? 'bg-indigo-50/30' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-start sm:items-center gap-3">
+                    <div
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 font-bold text-xs ${
+                        isDefault
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 text-slate-700 border border-slate-200'
+                      }`}
                     >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    {models.length > 1 && (
-                      <button
-                        onClick={() => handleDelete(m.id)}
-                        title="Delete model"
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <Cpu className="w-4 h-4" />
+                    </div>
+
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900 text-sm">{m.name}</span>
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium border border-slate-200">
+                          {m.provider}
+                        </span>
+                        {isDefault && (
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold border border-indigo-200">
+                            Active Fallback Default
+                          </span>
+                        )}
+                      </div>
+                      {m.description && (
+                        <p className="text-slate-500 text-xs mt-0.5">{m.description}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Rates & Actions */}
+                  <div className="flex items-center justify-between sm:justify-end gap-4 pt-2 sm:pt-0 border-t sm:border-0 border-slate-100">
+                    <div className="text-right font-mono tabular-nums text-xs">
+                      <div>
+                        In: <strong className="text-emerald-700">${m.inputPricePerMillion.toFixed(3)}</strong>{' '}
+                        <span className="text-slate-400 text-[11px]">(৳{(m.inputPricePerMillion * usdToBdtRate).toFixed(2)})</span> / 1M
+                      </div>
+                      <div>
+                        Out: <strong className="text-indigo-700">${m.outputPricePerMillion.toFixed(3)}</strong>{' '}
+                        <span className="text-slate-400 text-[11px]">(৳{(m.outputPricePerMillion * usdToBdtRate).toFixed(2)})</span> / 1M
+                      </div>
+                    </div>
+
+                    {isConfirmingDelete ? (
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmDelete(m)}
+                          disabled={isSavingModel}
+                          className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-md disabled:opacity-50"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteId(null)}
+                          disabled={isSavingModel}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        {!isDefault && (
+                          <button
+                            type="button"
+                            onClick={() => handleDefaultChange(m.id)}
+                            disabled={isSavingModel}
+                            className="px-2.5 py-1 text-xs font-semibold text-slate-600 hover:text-indigo-600 bg-slate-50 hover:bg-indigo-50 border border-slate-200 rounded-md transition-colors disabled:opacity-50"
+                            title="Set as Default Model for missing logs"
+                          >
+                            Make Default
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(m)}
+                          disabled={isSavingModel}
+                          title="Edit rates"
+                          className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md transition-colors disabled:opacity-50"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteId(m.id)}
+                          disabled={isSavingModel}
+                          title="Delete model"
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
