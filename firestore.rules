@@ -1,0 +1,42 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null &&
+        request.auth.uid in ['OOtrVdlsARWHiF6ole2JvbfPgd02'];
+    }
+
+    // 1. Users private documents and subcollections (saved_words, user settings, etc.)
+    match /users/{userId}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // 2. Token Usage: Admin-only read for Admin Panel (Collection Group queries); signed-in users can write
+    match /{path=**}/tokenUsage/{tokenId} {
+      allow read: if isAdmin();
+      allow write: if request.auth != null;
+    }
+
+    // 3. Feedback: Any signed-in user can submit, but cannot read or edit existing ones
+    match /feedback/{feedbackId} {
+      allow create: if request.auth != null;
+      allow read, update, delete: if false; // Only accessible via Admin SDK or Cloud Functions
+    }
+
+    // 4. Global Cache: Shared word & phrase cache (signed-in read/write + Collection Group rules for word & phrase)
+    match /globalCache/{document=**} {
+      allow read: if isAdmin() || request.auth != null;
+      allow write: if request.auth != null;
+    }
+
+    match /{path=**}/word/{wordId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/phrase/{phraseId} {
+      allow read: if isAdmin();
+    }
+
+  }
+}

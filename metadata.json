@@ -1,0 +1,6 @@
+{
+  "name": "Save vocab Admin - Token Usage & Cost Analytics",
+  "description": "Executive admin dashboard for Save vocab Android app to analyze token usage, compute per-action and user costs across AI models, and filter usage logs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
